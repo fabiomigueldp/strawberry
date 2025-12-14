@@ -1,0 +1,23 @@
+# Alternative requirements.txt for pip install
+aiohttp>=3.9.0
+aiofiles>=23.2.0
+python-dotenv>=1.0.0
+guessit>=3.8.0
+subliminal>=2.1.0
+babelfish>=0.6.0
+pysrt>=1.1.2
+webvtt-py>=0.4.6
+chardet>=5.2.0
+Pillow>=10.0.0
+httpx>=0.26.0
+
+# Torrent backends (install at least one):
+# Option 1: qbittorrent-api (requires qBittorrent running with Web UI)
+qbittorrent-api>=2024.1.57
+
+# Option 2: libtorrent (native, fastest)
+# Install with: pip install libtorrent
+# Or use system package: apt install python3-libtorrent / brew install libtorrent-rasterbar
+
+# Option 3: aria2c command-line tool
+# Download from: https://aria2.github.io/

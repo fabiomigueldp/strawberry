@@ -1,0 +1,37 @@
+version: '3.8'
+
+services:
+  theater:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: torbware-theater
+    restart: unless-stopped
+    ports:
+      - "3000:3000"  # Frontend
+      - "3001:3001"  # Backend API
+    volumes:
+      # Persistent data storage
+      - theater-data:/app/data
+      # Optional: Mount local media library
+      # - ./library:/app/data/library
+    environment:
+      - NODE_ENV=production
+      - TZ=UTC
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    # Resource limits (adjust as needed)
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+        reservations:
+          memory: 1G
+
+volumes:
+  theater-data:
+    driver: local

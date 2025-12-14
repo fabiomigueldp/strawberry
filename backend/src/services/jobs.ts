@@ -1,0 +1,392 @@
+import * as path from 'path';
+import * as fs from 'fs/promises';
+import { Server } from 'socket.io';
+import { nanoid } from 'nanoid';
+import {
+  Job,
+  JobState,
+  JobInputType,
+  MovieIndexEntry,
+} from '@torbware/shared';
+import { getConfig } from '../config';
+import {
+  writeJsonAtomic,
+  readJsonSafe,
+  listFiles,
+  fileExists,
+} from './storage';
+import { LibraryService } from './library';
+
+const config = getConfig();
+
+export class JobService {
+  private jobs: Map<string, Job> = new Map();
+  private io: Server | null = null;
+  private libraryService: LibraryService;
+
+  constructor(libraryService: LibraryService) {
+    this.libraryService = libraryService;
+  }
+
+  setSocketIO(io: Server): void {
+    this.io = io;
+  }
+
+  async initialize(): Promise<void> {
+    // Load all job files
+    const jobFiles = await listFiles(config.storage.jobsDir);
+
+    for (const file of jobFiles) {
+      if (file.endsWith('.json') && !file.endsWith('.tmp') && !file.endsWith('.bak')) {
+        const jobPath = path.join(config.storage.jobsDir, file);
+        const job = await readJsonSafe<Job | null>(jobPath, null);
+
+        if (job) {
+          this.jobs.set(job.id, job);
+
+          // Reconcile in-progress states (mark as needing retry)
+          if (this.isInProgressState(job.state)) {
+            job.lastError = 'Job was interrupted by server restart';
+            job.state = this.getRecoveryState(job.state);
+            await this.saveJob(job);
+          }
+        }
+      }
+    }
+
+    console.log(`Loaded ${this.jobs.size} jobs`);
+  }
+
+  private isInProgressState(state: JobState): boolean {
+    return ![
+      'RECEIVED',
+      'DOWNLOADED',
+      'READY',
+      'FAILED',
+      'NEEDS_USER_SELECTION',
+    ].includes(state);
+  }
+
+  private getRecoveryState(state: JobState): JobState {
+    // If downloading, keep as downloading
+    if (state === 'DOWNLOADING') return 'DOWNLOADING';
+    // If past download, can resume from DOWNLOADED
+    return 'DOWNLOADED';
+  }
+
+  private getJobPath(jobId: string): string {
+    return path.join(config.storage.jobsDir, `${jobId}.json`);
+  }
+
+  async saveJob(job: Job): Promise<void> {
+    job.updatedAt = new Date().toISOString();
+    await writeJsonAtomic(this.getJobPath(job.id), job);
+  }
+
+  async createJob(inputType: JobInputType, inputValue: string, originalFilename?: string): Promise<Job> {
+    const id = nanoid(12);
+    const now = new Date().toISOString();
+
+    const job: Job = {
+      id,
+      inputType,
+      inputValue,
+      originalFilename: originalFilename || null,
+
+      state: 'RECEIVED',
+      progress: 0,
+      currentStep: 'Waiting to start',
+
+      movieKey: null,
+      titleGuess: null,
+      yearGuess: null,
+
+      videoCandidates: null,
+      selectedVideoIndex: null,
+
+      attempts: 0,
+      lastError: null,
+      errors: [],
+
+      createdAt: now,
+      updatedAt: now,
+      downloadedAt: null,
+      completedAt: null,
+    };
+
+    this.jobs.set(id, job);
+    await this.saveJob(job);
+
+    // Notify clients
+    this.emitJobCreated(job);
+
+    return job;
+  }
+
+  getJob(jobId: string): Job | null {
+    return this.jobs.get(jobId) || null;
+  }
+
+  getAllJobs(): Job[] {
+    return Array.from(this.jobs.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
+  getActiveJobs(): Job[] {
+    return this.getAllJobs().filter(
+      (job) => job.state !== 'READY' && job.state !== 'FAILED'
+    );
+  }
+
+  async updateJobState(jobId: string, state: JobState, step?: string): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (!job) return;
+
+    job.state = state;
+    if (step) job.currentStep = step;
+
+    if (state === 'DOWNLOADED') {
+      job.downloadedAt = new Date().toISOString();
+    }
+
+    if (state === 'READY' || state === 'FAILED') {
+      job.completedAt = new Date().toISOString();
+    }
+
+    await this.saveJob(job);
+
+    // Notify clients
+    this.emitJobStateChanged(job);
+  }
+
+  async updateJobProgress(jobId: string, progress: number, step: string): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (!job) return;
+
+    job.progress = progress;
+    job.currentStep = step;
+    await this.saveJob(job);
+
+    // Notify clients
+    this.emitJobProgress(job);
+  }
+
+  async setJobError(jobId: string, error: string): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (!job) return;
+
+    job.lastError = error;
+    job.errors.push({
+      state: job.state,
+      message: error,
+      timestamp: new Date().toISOString(),
+    });
+
+    await this.saveJob(job);
+  }
+
+  async failJob(jobId: string, error: string): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (!job) return;
+
+    job.state = 'FAILED';
+    job.lastError = error;
+    job.errors.push({
+      state: job.state,
+      message: error,
+      timestamp: new Date().toISOString(),
+    });
+    job.completedAt = new Date().toISOString();
+
+    await this.saveJob(job);
+
+    // Update library status if movie exists
+    if (job.movieKey) {
+      await this.libraryService.updateMovieStatus(job.movieKey, 'failed');
+    }
+
+    // Notify clients
+    this.emitJobFailed(job);
+  }
+
+  async completeJob(jobId: string, movieKey: string): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (!job) return;
+
+    job.state = 'READY';
+    job.movieKey = movieKey;
+    job.progress = 100;
+    job.completedAt = new Date().toISOString();
+
+    await this.saveJob(job);
+
+    // Notify clients
+    this.emitJobCompleted(job);
+  }
+
+  async setVideoCandidates(jobId: string, candidates: Job['videoCandidates']): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (!job) return;
+
+    job.videoCandidates = candidates;
+    job.state = 'NEEDS_USER_SELECTION';
+    await this.saveJob(job);
+
+    this.emitJobStateChanged(job);
+  }
+
+  async selectVideo(jobId: string, videoIndex: number): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (!job) return;
+
+    job.selectedVideoIndex = videoIndex;
+    job.state = 'PROBE';
+    await this.saveJob(job);
+
+    this.emitJobStateChanged(job);
+  }
+
+  async setMovieKey(jobId: string, movieKey: string): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (!job) return;
+
+    job.movieKey = movieKey;
+    await this.saveJob(job);
+  }
+
+  async setTitleGuess(jobId: string, title: string, year: number | null): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (!job) return;
+
+    job.titleGuess = title;
+    job.yearGuess = year;
+    await this.saveJob(job);
+  }
+
+  // Socket emission methods
+  private emitJobCreated(job: Job): void {
+    if (this.io) {
+      this.io.emit('job.created', { job });
+    }
+  }
+
+  private emitJobStateChanged(job: Job): void {
+    if (this.io) {
+      this.io.emit('job.stateChanged', { jobId: job.id, state: job.state });
+    }
+  }
+
+  private emitJobProgress(job: Job): void {
+    if (this.io) {
+      this.io.emit('job.progress', {
+        jobId: job.id,
+        progress: job.progress,
+        step: job.currentStep,
+      });
+    }
+  }
+
+  private emitJobFailed(job: Job): void {
+    if (this.io) {
+      this.io.emit('job.failed', { jobId: job.id, error: job.lastError });
+    }
+  }
+
+  private emitJobCompleted(job: Job): void {
+    if (this.io) {
+      this.io.emit('job.completed', { jobId: job.id, movieKey: job.movieKey });
+    }
+  }
+
+  // Reprocessing support
+  async reprocessJob(jobId: string): Promise<Job | null> {
+    const job = this.jobs.get(jobId);
+    if (!job || !job.movieKey) return null;
+
+    // Reset job state to DOWNLOADED (skip download phase)
+    job.state = 'DOWNLOADED';
+    job.progress = 0;
+    job.currentStep = 'Reprocessing';
+    job.lastError = null;
+    job.attempts += 1;
+    job.completedAt = null;
+
+    await this.saveJob(job);
+
+    // Update library status
+    await this.libraryService.updateMovieStatus(job.movieKey, 'processing');
+
+    this.emitJobStateChanged(job);
+
+    return job;
+  }
+
+  async deleteJob(jobId: string): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (!job) return;
+
+    // Remove job file
+    const jobPath = this.getJobPath(jobId);
+    try {
+      await fs.unlink(jobPath);
+    } catch {
+      // Ignore
+    }
+
+    // Remove from memory
+    this.jobs.delete(jobId);
+  }
+
+  // Update job from worker (via HTTP)
+  async updateFromWorker(jobId: string, updates: Record<string, any>): Promise<Job | null> {
+    const job = this.jobs.get(jobId);
+    if (!job) return null;
+
+    // Update job fields
+    const oldState = job.state;
+    Object.assign(job, updates);
+    job.updatedAt = new Date().toISOString();
+
+    // Save to disk
+    await this.saveJob(job);
+
+    // Notify clients based on what changed
+    if (updates.state && updates.state !== oldState) {
+      this.emitJobStateChanged(job);
+      
+      // If state is READY, update library
+      if (job.state === 'READY' && job.movieKey) {
+        await this.libraryService.updateMovieStatus(job.movieKey, 'ready');
+      }
+    } else if (updates.progress !== undefined) {
+      this.emitJobProgress(job);
+    }
+
+    return job;
+  }
+
+  // Reload job from disk (if worker wrote directly)
+  async reloadJob(jobId: string): Promise<Job | null> {
+    const jobPath = this.getJobPath(jobId);
+    
+    try {
+      const job = await readJsonSafe<Job | null>(jobPath, null);
+      if (job) {
+        const oldJob = this.jobs.get(jobId);
+        this.jobs.set(jobId, job);
+        
+        // Notify clients of change
+        if (!oldJob || oldJob.state !== job.state) {
+          this.emitJobStateChanged(job);
+        }
+        
+        return job;
+      }
+    } catch {
+      // Ignore
+    }
+    
+    return null;
+  }
+}
