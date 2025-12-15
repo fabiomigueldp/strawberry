@@ -17,13 +17,13 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
-      <body className="min-h-screen bg-surface-950 text-white antialiased">
+    <html lang="en" className="dark">
+      <body className="min-h-screen bg-black text-white antialiased">
         <IdentityProvider>
           <SocketProvider>
             <div className="flex flex-col min-h-screen">
               <TopBar />
-              <main className="flex-1 pt-16">
+              <main className="flex-1">
                 {children}
               </main>
               <PartyDock />

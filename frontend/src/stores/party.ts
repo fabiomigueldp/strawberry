@@ -17,6 +17,8 @@ interface PartyState {
   playback: PlaybackState | null;
   inviteUrl: string | null;
   error: string | null;
+  partyNotFound: boolean;
+  isJoining: boolean;
   isMaster: boolean;
   myParticipantId: string | null;
 
@@ -28,6 +30,7 @@ interface PartyState {
   sendCommand: (type: 'play' | 'pause' | 'seek' | 'setMovie', targetPositionMs?: number, movieId?: string) => void;
   transferMaster: (toParticipantId: string) => void;
   sendMasterReport: (localPosMs: number, status: PlaybackStatus, buffering: boolean) => void;
+  clearError: () => void;
 
   // Internal handlers
   handleSnapshot: (data: { party: Party; serverNowMs: number }) => void;
@@ -36,6 +39,7 @@ interface PartyState {
   handleParticipantsUpdate: (list: Participant[]) => void;
   handleMasterChanged: (newMasterId: string, reason: string) => void;
   handleError: (message: string) => void;
+  handlePartyNotFound: (partyId: string, message: string) => void;
 }
 
 export const usePartyStore = create<PartyState>((set, get) => ({
@@ -46,6 +50,8 @@ export const usePartyStore = create<PartyState>((set, get) => ({
   playback: null,
   inviteUrl: null,
   error: null,
+  partyNotFound: false,
+  isJoining: false,
   isMaster: false,
   myParticipantId: null,
 
@@ -67,8 +73,45 @@ export const usePartyStore = create<PartyState>((set, get) => ({
 
   joinParty: (partyId, inviteToken, nick, participantSecret, clientInstanceId) => {
     const { socket } = get();
-    if (!socket) return;
+    if (!socket) {
+      set({ error: 'Not connected to server', isJoining: false });
+      return;
+    }
 
+    // Ensure socket is connected before attempting to join
+    if (!socket.connected) {
+      set({ error: 'Connecting to server...', isJoining: true });
+      
+      // Wait for connection then join
+      const onConnect = () => {
+        socket.off('connect', onConnect);
+        socket.emit('party.join', {
+          partyId,
+          inviteToken,
+          nick,
+          participantSecret,
+          clientInstanceId,
+        });
+      };
+      socket.on('connect', onConnect);
+      
+      // Timeout after 10 seconds
+      setTimeout(() => {
+        socket.off('connect', onConnect);
+        const { isJoining, party } = get();
+        if (isJoining && !party) {
+          set({ 
+            error: 'Connection timeout. Server may be unreachable.', 
+            isJoining: false 
+          });
+        }
+      }, 10000);
+      
+      return;
+    }
+
+    set({ isJoining: true, error: null, partyNotFound: false });
+    
     socket.emit('party.join', {
       partyId,
       inviteToken,
@@ -76,6 +119,21 @@ export const usePartyStore = create<PartyState>((set, get) => ({
       participantSecret,
       clientInstanceId,
     });
+
+    // Timeout for join operation
+    setTimeout(() => {
+      const { isJoining, party } = get();
+      if (isJoining && !party) {
+        set({ 
+          error: 'Failed to join party. Please try again.', 
+          isJoining: false 
+        });
+      }
+    }, 5000);
+  },
+
+  clearError: () => {
+    set({ error: null, partyNotFound: false });
   },
 
   leaveParty: () => {
@@ -91,6 +149,9 @@ export const usePartyStore = create<PartyState>((set, get) => ({
       inviteUrl: null,
       isMaster: false,
       myParticipantId: null,
+      isJoining: false,
+      partyNotFound: false,
+      error: null,
     });
   },
 
@@ -142,6 +203,9 @@ export const usePartyStore = create<PartyState>((set, get) => ({
       inviteUrl: `${window.location.origin}/join/${party.id}?token=${party.inviteToken}`,
       isMaster: party.participants.find(p => p.isMaster)?.id === myId,
       myParticipantId: myId || null,
+      isJoining: false,
+      error: null,
+      partyNotFound: false,
     });
   },
 
@@ -190,6 +254,15 @@ export const usePartyStore = create<PartyState>((set, get) => ({
   },
 
   handleError: (message) => {
-    set({ error: message });
+    set({ error: message, isJoining: false });
+  },
+
+  handlePartyNotFound: (partyId, message) => {
+    set({ 
+      error: message, 
+      partyNotFound: true, 
+      isJoining: false,
+      party: null 
+    });
   },
 }));

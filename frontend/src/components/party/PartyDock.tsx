@@ -1,12 +1,17 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { usePathname } from 'next/navigation';
 import { usePartyStore } from '@/stores/party';
 import { useIdentity } from '@/components/providers/IdentityProvider';
-import { clsx } from 'clsx';
 
 export function PartyDock() {
   const [isExpanded, setIsExpanded] = useState(false);
+  const [isVisible, setIsVisible] = useState(true);
+  const [mouseNearBottom, setMouseNearBottom] = useState(false);
+  
+  const pathname = usePathname();
+  const isWatchPage = pathname?.startsWith('/watch');
   
   const { nick } = useIdentity();
   const { 
@@ -17,6 +22,30 @@ export function PartyDock() {
     leaveParty,
     transferMaster 
   } = usePartyStore();
+
+  // Auto-hide on watch page when playing
+  useEffect(() => {
+    if (!isWatchPage) {
+      setIsVisible(true);
+      return;
+    }
+
+    const handleMouseMove = (e: MouseEvent) => {
+      // Show dock when mouse is in bottom 20% of screen
+      const nearBottom = e.clientY > window.innerHeight * 0.8;
+      setMouseNearBottom(nearBottom);
+      setIsVisible(nearBottom);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    
+    // Initially hide on watch page
+    setIsVisible(false);
+
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+    };
+  }, [isWatchPage]);
 
   if (!party) {
     return null;
@@ -32,102 +61,106 @@ export function PartyDock() {
   };
 
   return (
-    <div className="party-dock">
-      {/* Collapsed view */}
-      <div 
-        className="flex items-center gap-4 cursor-pointer"
-        onClick={() => setIsExpanded(!isExpanded)}
-      >
-        {/* Party indicator */}
-        <div className="flex items-center gap-2">
-          <div className="w-2 h-2 bg-white rounded-full animate-pulse" />
-          <span className="text-sm text-surface-300">Party Active</span>
-        </div>
-
-        {/* Divider */}
-        <div className="w-px h-4 bg-surface-700" />
-
-        {/* Master name */}
-        <span className="text-sm text-surface-400">
-          Master: {masterParticipant?.nick || 'Unknown'}
-        </span>
-
-        {/* Divider */}
-        <div className="w-px h-4 bg-surface-700" />
-
-        {/* Participant count */}
-        <span className="text-sm text-surface-400">
-          {onlineCount} online
-        </span>
-
-        {/* Quick actions */}
-        <div className="flex items-center gap-2 ml-2">
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              handleCopyInvite();
-            }}
-            className="btn btn-ghost p-2"
-            title="Copy invite link"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
-            </svg>
-          </button>
-          
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              leaveParty();
-            }}
-            className="btn btn-ghost p-2 text-surface-500 hover:text-white"
-            title="Leave party"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-            </svg>
-          </button>
-        </div>
-
-        {/* Expand icon */}
-        <svg 
-          className={clsx(
-            "w-4 h-4 text-surface-500 transition-transform",
-            isExpanded && "rotate-180"
-          )} 
-          fill="none" 
-          stroke="currentColor" 
-          viewBox="0 0 24 24"
+    <div 
+      className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-40 transition-all duration-500 ${
+        isWatchPage && !isVisible && !mouseNearBottom
+          ? 'opacity-0 translate-y-4 pointer-events-none'
+          : 'opacity-100 translate-y-0'
+      }`}
+    >
+      <div className="bg-neutral-900/60 backdrop-blur-xl rounded-full border border-white/10 px-5 py-2.5 shadow-2xl">
+        {/* Collapsed view */}
+        <div 
+          className="flex items-center gap-4 cursor-pointer"
+          onClick={() => setIsExpanded(!isExpanded)}
         >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" />
-        </svg>
+          {/* Party indicator */}
+          <div className="flex items-center gap-2">
+            <div className="w-1.5 h-1.5 bg-white rounded-full animate-pulse" />
+            <span className="text-sm text-neutral-300">Party</span>
+          </div>
+
+          {/* Divider */}
+          <div className="w-px h-4 bg-white/10" />
+
+          {/* Master name */}
+          <span className="text-sm text-neutral-400">
+            {masterParticipant?.nick || 'Unknown'}
+          </span>
+
+          {/* Divider */}
+          <div className="w-px h-4 bg-white/10" />
+
+          {/* Participant count */}
+          <span className="text-sm text-neutral-500 font-mono">
+            {onlineCount}
+          </span>
+
+          {/* Quick actions */}
+          <div className="flex items-center gap-1 ml-1">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                handleCopyInvite();
+              }}
+              className="p-1.5 text-neutral-500 hover:text-white hover:bg-white/10 rounded-md transition-colors"
+              title="Copy invite link"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M7.217 10.907a2.25 2.25 0 100 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186l9.566-5.314m-9.566 7.5l9.566 5.314m0 0a2.25 2.25 0 103.935 2.186 2.25 2.25 0 00-3.935-2.186zm0-12.814a2.25 2.25 0 103.933-2.185 2.25 2.25 0 00-3.933 2.185z" />
+              </svg>
+            </button>
+            
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                leaveParty();
+              }}
+              className="p-1.5 text-neutral-600 hover:text-white hover:bg-white/10 rounded-md transition-colors"
+              title="Leave party"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9" />
+              </svg>
+            </button>
+          </div>
+
+          {/* Expand icon */}
+          <svg 
+            className={`w-3.5 h-3.5 text-neutral-600 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+            fill="none" 
+            stroke="currentColor" 
+            strokeWidth={2}
+            viewBox="0 0 24 24"
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 15.75l7.5-7.5 7.5 7.5" />
+          </svg>
+        </div>
       </div>
 
       {/* Expanded panel */}
       {isExpanded && (
-        <div className="absolute bottom-full left-0 right-0 mb-2 p-4 bg-surface-900 rounded-xl border border-surface-800 shadow-xl animate-slide-up">
+        <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-3 w-72 p-4 bg-neutral-900/90 backdrop-blur-xl rounded-xl border border-white/10 shadow-2xl animate-slide-up">
           {/* Participants list */}
           <div className="mb-4">
-            <h3 className="text-sm font-medium text-surface-400 mb-2">Participants</h3>
+            <h3 className="text-xs font-medium text-neutral-500 uppercase tracking-wider mb-3">Participants</h3>
             <ul className="space-y-2">
               {participants.map((participant) => (
                 <li 
                   key={participant.id}
                   className="flex items-center justify-between"
                 >
-                  <div className="flex items-center gap-2">
-                    <div className={clsx(
-                      "w-2 h-2 rounded-full",
-                      participant.isOnline ? "bg-white" : "bg-surface-600"
-                    )} />
-                    <span className={clsx(
-                      "text-sm",
-                      participant.isOnline ? "text-white" : "text-surface-500"
-                    )}>
+                  <div className="flex items-center gap-2.5">
+                    <div className={`w-1.5 h-1.5 rounded-full ${
+                      participant.isOnline ? 'bg-white' : 'bg-neutral-600'
+                    }`} />
+                    <span className={`text-sm ${
+                      participant.isOnline ? 'text-white' : 'text-neutral-500'
+                    }`}>
                       {participant.nick}
                     </span>
                     {participant.isMaster && (
-                      <span className="text-xs text-surface-500">(Master)</span>
+                      <span className="text-[10px] text-neutral-500 uppercase tracking-wider">Master</span>
                     )}
                   </div>
                   
@@ -135,9 +168,9 @@ export function PartyDock() {
                   {isMaster && !participant.isMaster && participant.isOnline && (
                     <button
                       onClick={() => transferMaster(participant.id)}
-                      className="text-xs text-surface-500 hover:text-white transition-colors"
+                      className="text-xs text-neutral-600 hover:text-white transition-colors"
                     >
-                      Make Master
+                      Transfer
                     </button>
                   )}
                 </li>
@@ -147,17 +180,17 @@ export function PartyDock() {
 
           {/* Invite section */}
           <div>
-            <h3 className="text-sm font-medium text-surface-400 mb-2">Invite Link</h3>
+            <h3 className="text-xs font-medium text-neutral-500 uppercase tracking-wider mb-2">Invite Link</h3>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={inviteUrl || ''}
                 readOnly
-                className="input flex-1 text-sm"
+                className="flex-1 px-3 py-2 bg-neutral-800/50 border border-white/5 rounded-lg text-xs text-neutral-400 focus:outline-none"
               />
               <button
                 onClick={handleCopyInvite}
-                className="btn btn-secondary"
+                className="px-3 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-medium rounded-lg transition-colors"
               >
                 Copy
               </button>

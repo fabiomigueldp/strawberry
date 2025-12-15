@@ -19,6 +19,32 @@ import { LibraryService } from './library';
 
 const config = getConfig();
 
+// Track which jobs are currently being processed by workers
+const processingJobs = new Set<string>();
+
+// Helper to normalize paths to relative with forward slashes
+function normalizePath(inputPath: string, baseDir: string): string {
+  // Convert backslashes to forward slashes
+  let normalized = inputPath.replace(/\\/g, '/');
+  
+  // If it's an absolute path, make it relative to baseDir
+  const baseDirNormalized = baseDir.replace(/\\/g, '/');
+  if (normalized.startsWith(baseDirNormalized)) {
+    normalized = normalized.slice(baseDirNormalized.length);
+    // Remove leading slash if present
+    if (normalized.startsWith('/')) {
+      normalized = normalized.slice(1);
+    }
+  }
+  
+  // Ensure no leading slash for relative paths
+  if (normalized.startsWith('/')) {
+    normalized = normalized.slice(1);
+  }
+  
+  return normalized;
+}
+
 export class JobService {
   private jobs: Map<string, Job> = new Map();
   private io: Server | null = null;
@@ -87,10 +113,16 @@ export class JobService {
     const id = nanoid(12);
     const now = new Date().toISOString();
 
+    // Normalize path to be relative with forward slashes for cross-platform compatibility
+    let normalizedInputValue = inputValue;
+    if (inputType === 'torrent' || inputType === 'upload') {
+      normalizedInputValue = normalizePath(inputValue, config.storage.dataDir);
+    }
+
     const job: Job = {
       id,
       inputType,
-      inputValue,
+      inputValue: normalizedInputValue,
       originalFilename: originalFilename || null,
 
       state: 'RECEIVED',
@@ -137,6 +169,45 @@ export class JobService {
     return this.getAllJobs().filter(
       (job) => job.state !== 'READY' && job.state !== 'FAILED'
     );
+  }
+
+  /**
+   * Atomically checkout a job for processing.
+   * Prevents race conditions when multiple workers poll simultaneously.
+   * Returns null if no jobs available.
+   */
+  async checkoutJob(): Promise<Job | null> {
+    const processableStates: JobState[] = [
+      'RECEIVED', 'DOWNLOADED', 'PROBE', 'IDENTIFY',
+      'ARTWORK', 'SUBS_SCAN_LOCAL', 'SUBS_FETCH_PT',
+      'SUBS_NORMALIZE', 'SUBS_SYNC', 'HLS_PACKAGE_FAST',
+      'FINALIZE'
+    ];
+
+    // Find first available job not already being processed
+    const allJobs = this.getAllJobs();
+    for (const job of allJobs) {
+      if (processableStates.includes(job.state) && !processingJobs.has(job.id)) {
+        // Atomically mark as processing
+        processingJobs.add(job.id);
+        
+        // Update job to indicate it's being processed
+        job.currentStep = 'Processing started by worker';
+        await this.saveJob(job);
+        
+        console.log(`Job ${job.id} checked out for processing`);
+        return job;
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Release a job from processing (called when job completes or fails)
+   */
+  releaseJob(jobId: string): void {
+    processingJobs.delete(jobId);
   }
 
   async updateJobState(jobId: string, state: JobState, step?: string): Promise<void> {
@@ -355,15 +426,53 @@ export class JobService {
     if (updates.state && updates.state !== oldState) {
       this.emitJobStateChanged(job);
       
-      // If state is READY, update library
+      // If state is READY or FAILED, release the job from processing lock
+      if (job.state === 'READY' || job.state === 'FAILED') {
+        this.releaseJob(jobId);
+      }
+      
+      // If state is READY, update library and cleanup temp files
       if (job.state === 'READY' && job.movieKey) {
         await this.libraryService.updateMovieStatus(job.movieKey, 'ready');
+        // Cleanup temp files
+        await this.cleanupTempFiles(job);
+      }
+      
+      // If state is FAILED, emit failure event
+      if (job.state === 'FAILED') {
+        this.emitJobFailed(job);
       }
     } else if (updates.progress !== undefined) {
       this.emitJobProgress(job);
     }
 
     return job;
+  }
+
+  /**
+   * Cleanup temporary download files after job completion
+   */
+  private async cleanupTempFiles(job: Job): Promise<void> {
+    try {
+      // If job was from a torrent, clean up the download folder
+      if ((job.inputType === 'torrent' || job.inputType === 'magnet') && job.inputValue) {
+        const tempDownloadDir = path.join(config.storage.tempDir, 'downloads');
+        
+        // Try to find and delete the torrent download folder
+        // The folder name is typically based on the torrent hash or name
+        const inputHash = job.inputValue.slice(-12).replace(/[^a-zA-Z0-9]/g, '');
+        const possibleFolder = path.join(tempDownloadDir, inputHash);
+        
+        try {
+          await fs.rm(possibleFolder, { recursive: true, force: true });
+          console.log(`Cleaned up temp folder: ${possibleFolder}`);
+        } catch {
+          // Folder might not exist with this exact name, that's OK
+        }
+      }
+    } catch (e) {
+      console.warn(`Failed to cleanup temp files for job ${job.id}:`, e);
+    }
   }
 
   // Reload job from disk (if worker wrote directly)

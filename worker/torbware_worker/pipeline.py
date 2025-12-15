@@ -65,34 +65,42 @@ class ProcessingPipeline:
             logger.warning(f"Unknown state: {state}")
     
     async def _update_job(self, job: Dict[str, Any], updates: Dict[str, Any]):
-        """Update job state in the file system and notify backend."""
+        """Update job state via Backend API only (no local file writes).
+        
+        ARCHITECTURAL MANDATE: Worker must NEVER write to Job JSON files.
+        Only Backend is allowed to perform disk I/O for job metadata.
+        """
+        # Update local job dict for state tracking in current process
         job.update(updates)
         job['updatedAt'] = datetime.utcnow().isoformat()
         
-        job_path = self.config.storage.jobs_dir / f"{job['id']}.json"
-        tmp_path = job_path.with_suffix('.json.tmp')
-        
-        async with aiofiles.open(tmp_path, 'w') as f:
-            await f.write(json.dumps(job, indent=2))
-        
-        tmp_path.replace(job_path)
-        
-        # Notify backend via HTTP
+        # Send update to backend via HTTP PATCH (single source of truth)
         await self._notify_backend(job['id'], updates)
     
     async def _notify_backend(self, job_id: str, updates: Dict[str, Any]):
-        """Notify backend of job updates via HTTP."""
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.patch(
-                    f"{self.config.backend_url}/api/jobs/{job_id}",
-                    json=updates,
-                    timeout=5.0
-                )
-                if response.status_code != 200:
-                    logger.warning(f"Failed to notify backend: {response.status_code}")
-        except Exception as e:
-            logger.warning(f"Failed to notify backend: {e}")
+        """Notify backend of job updates via HTTP (authoritative source)."""
+        max_retries = 3
+        for attempt in range(max_retries):
+            try:
+                async with httpx.AsyncClient() as client:
+                    response = await client.patch(
+                        f"{self.config.backend_url}/api/jobs/{job_id}",
+                        json=updates,
+                        timeout=10.0
+                    )
+                    if response.status_code == 200:
+                        return
+                    elif response.status_code == 404:
+                        logger.error(f"Job {job_id} not found in backend")
+                        return
+                    else:
+                        logger.warning(f"Backend update failed: {response.status_code}")
+            except Exception as e:
+                logger.warning(f"Failed to notify backend (attempt {attempt + 1}): {e}")
+                if attempt < max_retries - 1:
+                    await asyncio.sleep(1)
+        
+        logger.error(f"Failed to update job {job_id} after {max_retries} attempts")
     
     async def _handle_received(self, job: Dict[str, Any]):
         """Handle RECEIVED state - start download or copy."""
@@ -165,14 +173,22 @@ class ProcessingPipeline:
                 source_dir = movie_dir / 'source'
                 source_dir.mkdir(parents=True, exist_ok=True)
                 
-                # Copy/move video file
+                # Move video file (not copy) to prevent storage leak
                 dest_path = source_dir / f"original{video_file.suffix}"
-                shutil.copy2(video_file, dest_path)
+                shutil.move(str(video_file), str(dest_path))
                 
-                # Also copy any subtitle files found
+                # Move any subtitle files found
                 for sub_ext in SUBTITLE_EXTENSIONS:
                     for sub_file in download_path.rglob(f'*{sub_ext}'):
-                        shutil.copy2(sub_file, source_dir / sub_file.name)
+                        shutil.move(str(sub_file), str(source_dir / sub_file.name))
+                
+                # Cleanup temp download folder after moving files
+                try:
+                    if download_path.exists():
+                        shutil.rmtree(download_path, ignore_errors=True)
+                        logger.info(f"Cleaned up temp folder: {download_path}")
+                except Exception as cleanup_err:
+                    logger.warning(f"Failed to cleanup temp folder: {cleanup_err}")
                 
                 # Write download info
                 download_info['origin'] = input_type
@@ -229,10 +245,20 @@ class ProcessingPipeline:
         return video_files[0][0]
     
     async def _handle_downloading(self, job: Dict[str, Any]):
-        """Handle DOWNLOADING state - monitor download progress."""
-        # In a real implementation, this would monitor torrent progress
-        # For now, just transition to DOWNLOADED
-        pass
+        """Handle DOWNLOADING state - this state should be recovered via restart logic.
+        
+        If we reach this handler, it means the job was left in DOWNLOADING state
+        after a crash/restart. The recovery logic in worker.py should have already
+        reset this to RECEIVED. If we still get here, log a warning and reset.
+        """
+        logger.warning(f"Job {job['id']} still in DOWNLOADING state - should have been recovered")
+        
+        # Reset to RECEIVED to restart the download
+        await self._update_job(job, {
+            'state': 'RECEIVED',
+            'currentStep': 'Restarting download after interruption',
+            'lastError': 'Download was interrupted and is being restarted'
+        })
     
     async def _handle_upload(self, job: Dict[str, Any]):
         """Handle uploaded file processing."""
@@ -294,15 +320,49 @@ class ProcessingPipeline:
         movie_dir = self.config.storage.library_dir / movie_key
         source_dir = movie_dir / 'source'
         
-        # Find video files
-        video_files = []
+        # Find video files with size info
+        video_files_with_size = []
         for ext in VIDEO_EXTENSIONS:
-            video_files.extend(source_dir.glob(f"*{ext}"))
+            for video_file in source_dir.glob(f"*{ext}"):
+                if video_file.is_file():
+                    size = video_file.stat().st_size
+                    video_files_with_size.append((video_file, size))
         
-        if len(video_files) == 0:
+        if len(video_files_with_size) == 0:
             raise Exception("No video files found")
         
-        if len(video_files) == 1:
+        # Filter logic:
+        # 1. Remove files with "sample" in name (case insensitive)
+        # 2. Remove files smaller than 100MB, unless it's the only file
+        MIN_SIZE_BYTES = 100 * 1024 * 1024  # 100MB
+        
+        filtered_files = [
+            (f, s) for f, s in video_files_with_size 
+            if 'sample' not in f.name.lower()
+        ]
+        
+        # If we filtered everything, use original list
+        if not filtered_files:
+            filtered_files = video_files_with_size
+        
+        # Further filter by size if we have multiple files
+        if len(filtered_files) > 1:
+            large_files = [(f, s) for f, s in filtered_files if s >= MIN_SIZE_BYTES]
+            if large_files:
+                filtered_files = large_files
+        
+        # Sort by size (largest first) and select the biggest
+        filtered_files.sort(key=lambda x: x[1], reverse=True)
+        selected_file, selected_size = filtered_files[0]
+        
+        # Find the index in the original list for selectedVideoIndex
+        original_video_files = list(source_dir.glob("*"))
+        video_only = [f for f in original_video_files if any(f.suffix.lower() == ext.lower() for ext in VIDEO_EXTENSIONS)]
+        selected_index = next((i for i, f in enumerate(video_only) if f == selected_file), 0)
+        
+        logger.info(f"Selected video: {selected_file.name} ({selected_size / (1024*1024):.1f} MB, index {selected_index})")
+        
+        if len(video_files_with_size) == 1:
             # Single video, proceed to PROBE
             await self._update_job(job, {
                 'state': 'PROBE',
@@ -310,16 +370,11 @@ class ProcessingPipeline:
                 'progress': 35
             })
         else:
-            # Multiple videos, need selection
-            # Auto-select largest video file
-            largest = max(video_files, key=lambda f: f.stat().st_size)
-            
-            # For now, auto-select. In full implementation, 
-            # would set NEEDS_USER_SELECTION if ambiguous
+            # Multiple videos - we auto-select the largest non-sample file
             await self._update_job(job, {
                 'state': 'PROBE',
-                'selectedVideoIndex': 0,
-                'currentStep': 'Video selected, analyzing',
+                'selectedVideoIndex': selected_index,
+                'currentStep': f'Auto-selected largest video ({selected_size / (1024*1024):.0f} MB)',
                 'progress': 35
             })
     

@@ -60,6 +60,10 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       partyStore.handleError(data.message);
     });
 
+    socket.on('party.notFound', (data) => {
+      partyStore.handlePartyNotFound(data.partyId, data.message);
+    });
+
     // Job events
     socket.on('job.created', (data) => {
       jobsStore.addJob(data.job);

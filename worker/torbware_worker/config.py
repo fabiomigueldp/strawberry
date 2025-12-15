@@ -66,7 +66,7 @@ def load_config() -> WorkerConfig:
             temp_dir=data_dir / 'temp',
         ),
         hls=HlsConfig(
-            segment_duration=int(os.getenv('HLS_SEGMENT_DURATION', '4')),
+            segment_duration=int(os.getenv('HLS_SEGMENT_DURATION', '10')),  # Increased for better keyframe alignment
             playlist_type=os.getenv('HLS_PLAYLIST_TYPE', 'vod'),
         ),
         subtitles=SubtitlesConfig(

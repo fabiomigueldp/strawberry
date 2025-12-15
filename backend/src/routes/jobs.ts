@@ -14,6 +14,17 @@ export const jobRoutes: FastifyPluginAsync = async (fastify) => {
     return { success: true, data: jobs };
   });
 
+  // Atomic job checkout for workers (prevents race conditions)
+  fastify.post('/checkout', async (request, reply) => {
+    const job = await fastify.jobService.checkoutJob();
+    
+    if (!job) {
+      return reply.status(204).send();
+    }
+    
+    return { success: true, data: job };
+  });
+
   // Get job by ID
   fastify.get('/:jobId', async (request, reply) => {
     const { jobId } = request.params as { jobId: string };

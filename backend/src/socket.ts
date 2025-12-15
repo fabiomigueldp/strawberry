@@ -49,6 +49,16 @@ export function setupSocketHandlers(
     socket.on('party.join', (data) => {
       const { partyId, inviteToken, nick, participantSecret, clientInstanceId } = data;
 
+      // Check if party exists first
+      const existingParty = partyService.getParty(partyId);
+      if (!existingParty) {
+        socket.emit('party.notFound', { 
+          partyId, 
+          message: 'Party not found. It may have expired or been closed.' 
+        });
+        return;
+      }
+
       const result = partyService.joinParty(
         partyId,
         inviteToken,
@@ -58,7 +68,7 @@ export function setupSocketHandlers(
       );
 
       if (!result) {
-        socket.emit('party.error', { message: 'Failed to join party' });
+        socket.emit('party.error', { message: 'Invalid invite token or party access denied' });
         return;
       }
 

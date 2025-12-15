@@ -17,6 +17,7 @@ export default function WatchPage() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const hideControlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const [movie, setMovie] = useState<MovieManifest | null>(null);
   const [loading, setLoading] = useState(true);
@@ -28,6 +29,7 @@ export default function WatchPage() {
   const [showControls, setShowControls] = useState(true);
   const [selectedSubtitle, setSelectedSubtitle] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [mouseInactive, setMouseInactive] = useState(false);
 
   const { 
     party, 
@@ -60,7 +62,7 @@ export default function WatchPage() {
     fetchMovie();
   }, [movieKey]);
 
-  // Initialize HLS player
+  // Initialize HLS player with improved buffering config
   useEffect(() => {
     if (!movie || !movie.hlsPlaylistPath || !videoRef.current) return;
 
@@ -71,6 +73,16 @@ export default function WatchPage() {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
+        // Increased buffer for smoother playback with larger segments
+        maxBufferLength: 60,
+        maxMaxBufferLength: 120,
+        maxBufferSize: 60 * 1000 * 1000, // 60MB
+        // Increased timeouts for larger segments
+        manifestLoadingTimeOut: 20000,
+        manifestLoadingMaxRetry: 3,
+        levelLoadingTimeOut: 20000,
+        fragLoadingTimeOut: 30000,
+        fragLoadingMaxRetry: 6,
       });
 
       hls.loadSource(hlsUrl);
@@ -220,30 +232,45 @@ export default function WatchPage() {
     }
   }, []);
 
-  // Auto-hide controls
+  // Auto-hide controls with improved mouse tracking
   useEffect(() => {
-    let timeout: NodeJS.Timeout;
-
-    const showControlsTemporarily = () => {
+    const handleMouseMove = (e: MouseEvent) => {
       setShowControls(true);
-      clearTimeout(timeout);
-      timeout = setTimeout(() => {
-        if (playing) setShowControls(false);
-      }, 3000);
+      setMouseInactive(false);
+      
+      if (hideControlsTimeoutRef.current) {
+        clearTimeout(hideControlsTimeoutRef.current);
+      }
+      
+      if (playing) {
+        hideControlsTimeoutRef.current = setTimeout(() => {
+          setShowControls(false);
+          setMouseInactive(true);
+        }, 3000);
+      }
+    };
+
+    const handleMouseLeave = () => {
+      if (playing) {
+        setShowControls(false);
+        setMouseInactive(true);
+      }
     };
 
     const container = containerRef.current;
     if (container) {
-      container.addEventListener('mousemove', showControlsTemporarily);
-      container.addEventListener('click', showControlsTemporarily);
+      container.addEventListener('mousemove', handleMouseMove);
+      container.addEventListener('mouseleave', handleMouseLeave);
     }
 
     return () => {
       if (container) {
-        container.removeEventListener('mousemove', showControlsTemporarily);
-        container.removeEventListener('click', showControlsTemporarily);
+        container.removeEventListener('mousemove', handleMouseMove);
+        container.removeEventListener('mouseleave', handleMouseLeave);
       }
-      clearTimeout(timeout);
+      if (hideControlsTimeoutRef.current) {
+        clearTimeout(hideControlsTimeoutRef.current);
+      }
     };
   }, [playing]);
 
@@ -280,7 +307,7 @@ export default function WatchPage() {
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-black">
-        <div className="w-8 h-8 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+        <div className="w-8 h-8 border-2 border-neutral-700 border-t-white rounded-full animate-spin" />
       </div>
     );
   }
@@ -289,8 +316,8 @@ export default function WatchPage() {
     return (
       <div className="flex items-center justify-center min-h-screen bg-black">
         <div className="text-center">
-          <p className="text-surface-500 mb-4">{error || 'Movie not found'}</p>
-          <button onClick={() => router.back()} className="btn btn-secondary">
+          <p className="text-neutral-500 mb-4">{error || 'Movie not found'}</p>
+          <button onClick={() => router.back()} className="px-4 py-2 bg-neutral-800 text-white rounded-lg hover:bg-neutral-700 transition-colors">
             Go Back
           </button>
         </div>
@@ -299,104 +326,111 @@ export default function WatchPage() {
   }
 
   return (
-    <div 
-      ref={containerRef}
-      className="relative w-full h-screen bg-black"
-    >
-      {/* Video Element */}
-      <video
-        ref={videoRef}
-        className="w-full h-full object-contain"
-        onTimeUpdate={handleTimeUpdate}
-        onDurationChange={handleDurationChange}
-        onPlay={handlePlay}
-        onPause={handlePause}
-        onWaiting={handleWaiting}
-        onPlaying={handlePlaying}
-        playsInline
-        crossOrigin="anonymous"
-      >
-        {/* Subtitle tracks */}
-        {movie.subtitles.map((sub) => (
-          <track
-            key={sub.language}
-            kind="subtitles"
-            src={`/media/${movie.movieKey}/${sub.path}`}
-            srcLang={sub.language}
-            label={sub.label}
-            default={sub.language === selectedSubtitle}
-          />
-        ))}
-      </video>
-
-      {/* Buffering indicator */}
-      {buffering && (
-        <div className="absolute inset-0 flex items-center justify-center">
-          <div className="w-12 h-12 border-3 border-white/20 border-t-white rounded-full animate-spin" />
-        </div>
-      )}
-
-      {/* Controls overlay */}
+    <div className="fixed inset-0 bg-black flex items-center justify-center">
+      {/* Stage Container - Pro Cinema Layout */}
       <div 
-        className={`absolute inset-0 transition-opacity duration-300 ${
-          showControls ? 'opacity-100' : 'opacity-0'
-        }`}
+        ref={containerRef}
+        className="relative w-[90vw] h-[92vh] max-w-[1920px]"
+        style={{ cursor: mouseInactive ? 'none' : 'default' }}
       >
-        {/* Top bar */}
-        <div className="absolute top-0 left-0 right-0 bg-gradient-to-b from-black/80 to-transparent p-4">
-          <div className="flex items-center justify-between">
-            <button
-              onClick={() => router.push(`/movie/${movieKey}`)}
-              className="text-white/80 hover:text-white transition-colors"
-            >
-              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-              </svg>
-            </button>
-            <h1 className="text-white font-medium">{movie.title}</h1>
-            <div className="w-6" />
+        {/* Video Stage with premium styling */}
+        <div className="relative w-full h-full rounded-xl overflow-hidden border border-white/5 shadow-2xl bg-black">
+          {/* Video Element */}
+          <video
+            ref={videoRef}
+            className="w-full h-full object-contain"
+            onTimeUpdate={handleTimeUpdate}
+            onDurationChange={handleDurationChange}
+            onPlay={handlePlay}
+            onPause={handlePause}
+            onWaiting={handleWaiting}
+            onPlaying={handlePlaying}
+            playsInline
+            crossOrigin="anonymous"
+          >
+            {/* Subtitle tracks */}
+            {movie.subtitles.map((sub) => (
+              <track
+                key={sub.language}
+                kind="subtitles"
+                src={`/media/${movie.movieKey}/${sub.path}`}
+                srcLang={sub.language}
+                label={sub.label}
+                default={sub.language === selectedSubtitle}
+              />
+            ))}
+          </video>
+
+          {/* Buffering indicator */}
+          {buffering && (
+            <div className="absolute inset-0 flex items-center justify-center bg-black/20 backdrop-blur-sm">
+              <div className="w-12 h-12 border-2 border-neutral-700 border-t-white rounded-full animate-spin" />
+            </div>
+          )}
+
+          {/* Controls overlay */}
+          <div 
+            className={`absolute inset-0 transition-opacity duration-500 ${
+              showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            {/* Top gradient bar */}
+            <div className="absolute top-0 left-0 right-0 bg-gradient-to-b from-black/70 via-black/30 to-transparent p-6 pt-8">
+              <div className="flex items-center justify-between">
+                <button
+                  onClick={() => router.push(`/movie/${movieKey}`)}
+                  className="flex items-center gap-3 text-white/80 hover:text-white transition-colors group"
+                >
+                  <svg className="w-5 h-5 transition-transform group-hover:-translate-x-0.5" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
+                  </svg>
+                  <span className="text-sm font-medium">{movie.title}</span>
+                </button>
+                <div className="w-5" />
+              </div>
+            </div>
+
+            {/* Center play button */}
+            {!playing && (
+              <div className="absolute inset-0 flex items-center justify-center">
+                <button
+                  onClick={togglePlay}
+                  className="w-20 h-20 rounded-full bg-white/10 backdrop-blur-md flex items-center justify-center hover:bg-white/20 transition-all hover:scale-105 border border-white/10"
+                >
+                  <svg className="w-9 h-9 text-white ml-1" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M8 5v14l11-7z" />
+                  </svg>
+                </button>
+              </div>
+            )}
+
+            {/* Bottom controls */}
+            <VideoControls
+              playing={playing}
+              currentTime={currentTime}
+              duration={duration}
+              onTogglePlay={togglePlay}
+              onSeek={handleSeek}
+              onToggleFullscreen={toggleFullscreen}
+              isFullscreen={isFullscreen}
+            />
+
+            {/* Party controls (Master only) */}
+            {party && isMaster && (
+              <PartyControls />
+            )}
+
+            {/* Subtitle selector */}
+            {movie.subtitles.length > 0 && (
+              <SubtitleSelector
+                subtitles={movie.subtitles}
+                selected={selectedSubtitle}
+                onSelect={setSelectedSubtitle}
+                videoRef={videoRef}
+              />
+            )}
           </div>
         </div>
-
-        {/* Center play button */}
-        {!playing && (
-          <div className="absolute inset-0 flex items-center justify-center">
-            <button
-              onClick={togglePlay}
-              className="w-20 h-20 rounded-full bg-white/10 backdrop-blur-sm flex items-center justify-center hover:bg-white/20 transition-colors"
-            >
-              <svg className="w-10 h-10 text-white ml-1" fill="currentColor" viewBox="0 0 24 24">
-                <path d="M8 5v14l11-7z" />
-              </svg>
-            </button>
-          </div>
-        )}
-
-        {/* Bottom controls */}
-        <VideoControls
-          playing={playing}
-          currentTime={currentTime}
-          duration={duration}
-          onTogglePlay={togglePlay}
-          onSeek={handleSeek}
-          onToggleFullscreen={toggleFullscreen}
-          isFullscreen={isFullscreen}
-        />
-
-        {/* Party controls (Master only) */}
-        {party && isMaster && (
-          <PartyControls />
-        )}
-
-        {/* Subtitle selector */}
-        {movie.subtitles.length > 0 && (
-          <SubtitleSelector
-            subtitles={movie.subtitles}
-            selected={selectedSubtitle}
-            onSelect={setSelectedSubtitle}
-            videoRef={videoRef}
-          />
-        )}
       </div>
     </div>
   );
