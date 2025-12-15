@@ -40,6 +40,8 @@ export interface TorbwareConfig {
     masterDisconnectGrace: number;
     // How often master reports (ms)
     masterReportInterval: number;
+    // Drift tolerance for server arbitration (ms)
+    masterDriftTolerance: number;
   };
 
   // Disk management
@@ -80,10 +82,12 @@ export const defaultConfig: TorbwareConfig = {
 
   party: {
     driftIgnoreThreshold: 500,
-    driftSmoothThreshold: 2000,
+    driftSmoothThreshold: 2500,
     driftHardSeekThreshold: 3000,
-    masterDisconnectGrace: 5000,
+    masterDisconnectGrace: 30000, // 30 seconds grace period for reconnection
     masterReportInterval: 2000,
+    // Drift tolerance for active arbitration (server corrects if master deviates > 1s)
+    masterDriftTolerance: 1000,
   },
 
   disk: {

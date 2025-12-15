@@ -386,17 +386,23 @@ class ProcessingPipeline:
         """Handle IDENTIFY state - match with TMDb."""
         title = job.get('titleGuess', '')
         year = job.get('yearGuess')
-        movie_key = job['movieKey']
+        old_movie_key = job['movieKey']
+        movie_key = old_movie_key
         movie_dir = self.config.storage.library_dir / movie_key
         metadata_dir = movie_dir / 'metadata'
         
         # Try to identify via TMDb
         tmdb_data = await self._search_tmdb(title, year)
         
+        # Update title/year from TMDb if found
+        if tmdb_data:
+            title = tmdb_data.get('title', title)
+            year = tmdb_data.get('year', year)
+        
         # Write movie metadata
         movie_meta = {
-            'title': tmdb_data.get('title', title) if tmdb_data else title,
-            'year': tmdb_data.get('year', year) if tmdb_data else year,
+            'title': title,
+            'year': year,
             'tmdbId': tmdb_data.get('id') if tmdb_data else None,
             'imdbId': tmdb_data.get('imdb_id') if tmdb_data else None,
             'overview': tmdb_data.get('overview') if tmdb_data else None,
@@ -418,6 +424,11 @@ class ProcessingPipeline:
                     movie_dir.replace(new_movie_dir)
                     await self._update_job(job, {'movieKey': new_movie_key})
                     movie_key = new_movie_key
+                    movie_dir = new_movie_dir
+                    
+                    # Update library index with new key
+                    await self._rename_library_entry(old_movie_key, movie_key, title, year)
+                    logger.info(f"Renamed movie from {old_movie_key} to {movie_key}")
         
         await self._update_job(job, {
             'state': 'ARTWORK',
@@ -644,7 +655,6 @@ class ProcessingPipeline:
     
     async def _create_hls(self, video_path: Path, output_dir: Path):
         """Create HLS output using FFmpeg."""
-        master_playlist = output_dir / 'master.m3u8'
         media_playlist = output_dir / 'media.m3u8'
         
         # FFmpeg command for HLS packaging
@@ -667,17 +677,29 @@ class ProcessingPipeline:
         logger.info(f"Running FFmpeg: {' '.join(cmd)}")
         
         try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
+            # Use asyncio subprocess for non-blocking execution
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
+            
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(),
                 timeout=3600  # 1 hour timeout
             )
             
-            if result.returncode != 0:
+            if process.returncode != 0:
+                stderr_text = stderr.decode('utf-8', errors='replace')
                 # If copy failed, try with re-encoding
-                logger.warning(f"FFmpeg copy failed, trying re-encode: {result.stderr[:500]}")
+                logger.warning(f"FFmpeg copy failed (code {process.returncode}), trying re-encode: {stderr_text[:500]}")
                 await self._create_hls_reencode(video_path, output_dir)
+            else:
+                logger.info("FFmpeg HLS packaging completed successfully")
+                # Verify output files exist and are not empty
+                if not media_playlist.exists() or media_playlist.stat().st_size == 0:
+                    logger.warning("HLS playlist empty after FFmpeg, trying re-encode")
+                    await self._create_hls_reencode(video_path, output_dir)
             
         except subprocess.TimeoutExpired:
             raise Exception("HLS packaging timed out")
@@ -703,15 +725,43 @@ class ProcessingPipeline:
             '-y'
         ]
         
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=7200  # 2 hour timeout for re-encoding
-        )
+        logger.info(f"Running FFmpeg re-encode: {' '.join(cmd)}")
         
-        if result.returncode != 0:
-            raise Exception(f"HLS re-encoding failed: {result.stderr[:500]}")
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
+            
+            # Stream stderr to monitor progress
+            stderr_lines = []
+            line_count = 0
+            
+            while True:
+                line = await process.stderr.readline()
+                if not line:
+                    break
+                line_text = line.decode('utf-8', errors='replace').strip()
+                stderr_lines.append(line_text)
+                line_count += 1
+                if line_count % 100 == 0:
+                    logger.info(f"FFmpeg re-encode progress: {line_count} lines processed")
+            
+            await asyncio.wait_for(process.wait(), timeout=7200)  # 2 hour timeout
+            
+            if process.returncode != 0:
+                stderr_text = '\n'.join(stderr_lines[-20:])  # Last 20 lines
+                raise Exception(f"HLS re-encoding failed: {stderr_text[:500]}")
+            
+            logger.info("FFmpeg re-encode completed successfully")
+            
+            # Verify output
+            if not media_playlist.exists() or media_playlist.stat().st_size == 0:
+                raise Exception("HLS playlist empty after re-encoding")
+                
+        except asyncio.TimeoutError:
+            raise Exception("HLS re-encoding timed out after 2 hours")
     
     async def _handle_finalize(self, job: Dict[str, Any]):
         """Handle FINALIZE state - write manifest and complete."""
@@ -882,6 +932,40 @@ class ProcessingPipeline:
             'status': 'processing',
             'posterPath': None,
             'addedAt': datetime.utcnow().isoformat(),
+        }
+        index['updatedAt'] = datetime.utcnow().isoformat()
+        
+        tmp_path = index_path.with_suffix('.json.tmp')
+        async with aiofiles.open(tmp_path, 'w') as f:
+            await f.write(json.dumps(index, indent=2))
+        tmp_path.replace(index_path)
+    
+    async def _rename_library_entry(self, old_key: str, new_key: str, title: str, year: Optional[int]):
+        """Rename a library entry when movie key changes (e.g., after TMDb identification)."""
+        index_path = self.config.storage.library_dir / 'index.json'
+        
+        if not index_path.exists():
+            return
+        
+        async with aiofiles.open(index_path) as f:
+            index = json.loads(await f.read())
+        
+        # Get the old entry's data if it exists
+        old_entry = index['movies'].get(old_key, {})
+        added_at = old_entry.get('addedAt', datetime.utcnow().isoformat())
+        
+        # Remove old key
+        if old_key in index['movies']:
+            del index['movies'][old_key]
+        
+        # Add new key with updated info
+        index['movies'][new_key] = {
+            'movieKey': new_key,
+            'title': title,
+            'year': year,
+            'status': 'processing',
+            'posterPath': old_entry.get('posterPath'),
+            'addedAt': added_at,
         }
         index['updatedAt'] = datetime.utcnow().isoformat()
         

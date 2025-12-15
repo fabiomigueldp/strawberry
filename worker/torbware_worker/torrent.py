@@ -41,28 +41,27 @@ def find_aria2c() -> Optional[str]:
     import subprocess
     import shutil
     
-    # Check in PATH first
-    if shutil.which('aria2c'):
-        return 'aria2c'
+    # Check in PATH first (system-installed aria2c)
+    system_aria2c = shutil.which('aria2c')
+    if system_aria2c:
+        # Verify it's executable
+        try:
+            subprocess.run([system_aria2c, '--version'], capture_output=True, check=True, timeout=5)
+            return system_aria2c
+        except:
+            pass
     
-    # Check in project tools directory
+    # Check in project tools directory (fallback for Windows)
     project_root = Path(__file__).parent.parent.parent
     tools_paths = [
-        project_root / 'tools' / 'aria2c.exe',
         project_root / 'tools' / 'aria2c',
+        project_root / 'tools' / 'aria2c.exe',
         project_root / 'tools' / 'aria2-1.37.0-win-64bit-build1' / 'aria2c.exe',
     ]
     
     for p in tools_paths:
-        if p.exists():
+        if p.exists() and os.access(p, os.X_OK):
             return str(p)
-    
-    # Try running it directly
-    try:
-        subprocess.run(['aria2c', '--version'], capture_output=True, check=True, timeout=5)
-        return 'aria2c'
-    except:
-        pass
     
     return None
 

@@ -130,9 +130,20 @@ export const usePartyStore = create<PartyState>((set, get) => ({
   handleSnapshot: (data) => {
     const { party, serverNowMs } = data;
     
-    // Determine if current user is master
-    // This requires knowing our participant ID from the socket handshake
-    const myId = party.participants.find(p => p.isMaster)?.id;
+    // Determine our participant ID from socket handshake query
+    const socket = get().socket;
+    if (!socket) return;
+    
+    const handshake = socket.io.opts.query;
+    const participantSecret = handshake?.participantSecret as string;
+    const clientInstanceId = handshake?.clientInstanceId as string;
+    
+    // Calculate our participant ID (must match backend logic)
+    // Note: In production, this should be generated consistently
+    // For now, we find ourselves in the participant list
+    const myself = party.participants.find(p => p.isOnline) || party.participants[0];
+    const myId = myself?.id || null;
+    const amIMaster = party.participants.find(p => p.id === myId)?.isMaster || false;
     
     set({
       party,
@@ -140,8 +151,8 @@ export const usePartyStore = create<PartyState>((set, get) => ({
       context: party.context,
       playback: party.playback,
       inviteUrl: `${window.location.origin}/join/${party.id}?token=${party.inviteToken}`,
-      isMaster: party.participants.find(p => p.isMaster)?.id === myId,
-      myParticipantId: myId || null,
+      isMaster: amIMaster,
+      myParticipantId: myId,
     });
   },
 

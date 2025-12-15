@@ -112,7 +112,7 @@ export class PartyService {
     nick: string,
     participantSecret: string,
     clientInstanceId: string
-  ): { party: Party; participant: Participant } | null {
+  ): { party: Party; participant: Participant; reconnected: boolean } | null {
     const party = this.parties.get(partyId);
     if (!party) return null;
 
@@ -125,12 +125,34 @@ export class PartyService {
 
     // Check if participant already exists (reconnection)
     let participant = party.participants.find((p) => p.id === participantId);
+    let reconnected = false;
 
     if (participant) {
+      // RECONNECTION LOGIC
+      reconnected = true;
+      
+      // Check if within grace period
+      const disconnectedAt = participant.disconnectedAt ? new Date(participant.disconnectedAt).getTime() : 0;
+      const gracePeriodMs = config.party.masterDisconnectGrace;
+      const isWithinGrace = (Date.now() - disconnectedAt) < gracePeriodMs;
+
+      // Restore online status
       participant.isOnline = true;
       participant.lastSeenAt = now;
       participant.nick = nick;
+      delete participant.disconnectedAt;
+
+      // If was Master and within grace period, cancel failover timer and restore Master
+      if (participant.isMaster && isWithinGrace) {
+        const timer = this.masterGraceTimers.get(partyId);
+        if (timer) {
+          clearTimeout(timer);
+          this.masterGraceTimers.delete(partyId);
+          console.log(`Master ${participantId} reconnected within grace period. Session restored.`);
+        }
+      }
     } else {
+      // NEW PARTICIPANT
       participant = {
         id: participantId,
         nick,
@@ -144,10 +166,10 @@ export class PartyService {
 
     this.participantToParty.set(participantId, partyId);
 
-    return { party, participant };
+    return { party, participant, reconnected };
   }
 
-  leaveParty(participantId: string): void {
+  leaveParty(participantId: string, permanent: boolean = false): void {
     const partyId = this.participantToParty.get(participantId);
     if (!partyId) return;
 
@@ -159,17 +181,22 @@ export class PartyService {
 
     const participant = party.participants[participantIndex];
     participant.isOnline = false;
+    participant.disconnectedAt = new Date().toISOString();
 
-    // If master left, handle transfer
+    // If master left, handle transfer with grace period
     if (participant.isMaster) {
       this.handleMasterDisconnect(partyId);
     }
 
-    this.participantToParty.delete(participantId);
+    // Only remove mapping if permanent leave
+    if (permanent) {
+      this.participantToParty.delete(participantId);
+      party.participants.splice(participantIndex, 1);
+    }
 
     // If no participants left, cleanup party
     const onlineCount = party.participants.filter((p) => p.isOnline).length;
-    if (onlineCount === 0) {
+    if (onlineCount === 0 && permanent) {
       this.cleanupParty(partyId);
     }
   }
@@ -451,7 +478,7 @@ export class PartyService {
     };
   }
 
-  // Master report (telemetry)
+  // Master report (telemetry) - ACTIVE ARBITRATION
   handleMasterReport(
     partyId: string,
     participantId: string,
@@ -466,6 +493,8 @@ export class PartyService {
     if (!participant || !participant.isMaster) return;
 
     participant.lastSeenAt = new Date().toISOString();
+    participant.isOnline = true;
+    delete participant.disconnectedAt;
 
     // If master reconnected, cancel grace timer
     const timer = this.masterGraceTimers.get(partyId);
@@ -474,7 +503,76 @@ export class PartyService {
       this.masterGraceTimers.delete(partyId);
     }
 
-    // Log for monitoring (could be extended for drift detection)
-    // console.log(`Master report: party=${partyId}, pos=${localPosMs}, status=${status}, buffering=${buffering}`);
+    // ACTIVE SYNC ARBITRATION
+    const now = Date.now();
+    
+    // Calculate server's theoretical position
+    let theoreticalPosMs = party.playback.positionBaseMs;
+    if (party.playback.status === 'playing') {
+      theoreticalPosMs += (now - party.playback.serverTimeBaseMs);
+    }
+
+    // Calculate drift between Master's reality and Server's theory
+    const driftMs = Math.abs(localPosMs - theoreticalPosMs);
+    const driftTolerance = config.party.masterDriftTolerance;
+
+    // Handle buffering state
+    if (buffering && party.playback.status !== 'waiting') {
+      // Master is buffering - transition to waiting state
+      party.playback = {
+        ...party.playback,
+        status: 'waiting',
+        positionBaseMs: localPosMs,
+        serverTimeBaseMs: now,
+        revision: party.playback.revision + 1,
+      };
+
+      if (this.io) {
+        this.io.to(`party:${partyId}`).emit('party.playback', {
+          playback: party.playback,
+          serverNowMs: now,
+        });
+      }
+      return;
+    }
+
+    // Master recovered from buffering
+    if (!buffering && party.playback.status === 'waiting') {
+      party.playback = {
+        ...party.playback,
+        status: status,
+        positionBaseMs: localPosMs,
+        serverTimeBaseMs: now,
+        revision: party.playback.revision + 1,
+      };
+
+      if (this.io) {
+        this.io.to(`party:${partyId}`).emit('party.playback', {
+          playback: party.playback,
+          serverNowMs: now,
+        });
+      }
+      return;
+    }
+
+    // Correct server state if Master has drifted beyond tolerance
+    if (driftMs > driftTolerance) {
+      console.log(`[SYNC] Correcting drift: ${driftMs}ms. Master=${localPosMs}, Server=${theoreticalPosMs}`);
+      
+      party.playback = {
+        ...party.playback,
+        positionBaseMs: localPosMs,
+        serverTimeBaseMs: now,
+        revision: party.playback.revision + 1,
+      };
+
+      // Broadcast correction to all clients
+      if (this.io) {
+        this.io.to(`party:${partyId}`).emit('party.playback', {
+          playback: party.playback,
+          serverNowMs: now,
+        });
+      }
+    }
   }
 }

@@ -169,7 +169,8 @@ class SubtitleManager:
             return results
         
         try:
-            async with httpx.AsyncClient() as client:
+            # OpenSubtitles API requires User-Agent header
+            async with httpx.AsyncClient(follow_redirects=True) as client:
                 # Map languages to OpenSubtitles codes
                 os_languages = []
                 for lang in languages:
@@ -186,8 +187,13 @@ class SubtitleManager:
                 }
                 
                 # Add identifiers if available
+                # Note: OpenSubtitles API expects imdb_id WITHOUT the 'tt' prefix
                 if movie_meta.get('imdbId'):
-                    search_params['imdb_id'] = movie_meta['imdbId'].replace('tt', '')
+                    imdb_id = movie_meta['imdbId']
+                    # Remove 'tt' prefix if present
+                    if imdb_id.startswith('tt'):
+                        imdb_id = imdb_id[2:]
+                    search_params['imdb_id'] = imdb_id
                 elif movie_meta.get('tmdbId'):
                     search_params['tmdb_id'] = movie_meta['tmdbId']
                 else:
@@ -200,7 +206,10 @@ class SubtitleManager:
                 headers = {
                     'Api-Key': self.config.opensubtitles_api_key,
                     'Content-Type': 'application/json',
+                    'User-Agent': 'TorbwareTheater/1.0',  # Required by OpenSubtitles API
                 }
+                
+                logger.info(f"Searching OpenSubtitles with params: {search_params}")
                 
                 response = await client.get(
                     'https://api.opensubtitles.com/api/v1/subtitles',

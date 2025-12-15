@@ -62,7 +62,7 @@ export function setupSocketHandlers(
         return;
       }
 
-      const { party, participant } = result;
+      const { party, participant, reconnected } = result;
 
       // Track socket -> participant
       partyService.setSocketParticipant(socket.id, participant.id);
@@ -70,13 +70,16 @@ export function setupSocketHandlers(
       // Join socket room
       socket.join(`party:${party.id}`);
 
-      // Send snapshot to new participant
+      // Send snapshot to participant (with reconnection flag for logging)
       const snapshot = partyService.getSnapshot(party.id);
       if (snapshot) {
         socket.emit('party.snapshot', snapshot);
+        if (reconnected) {
+          console.log(`Participant ${participant.id} reconnected to party ${party.id}. Master: ${participant.isMaster}`);
+        }
       }
 
-      // Notify room of new participant
+      // Notify room of participant status
       io.to(`party:${party.id}`).emit('party.participants', {
         list: party.participants,
       });
@@ -90,9 +93,9 @@ export function setupSocketHandlers(
       partyService.setNick(participantId, data.nick);
     });
 
-    // Leave party
+    // Leave party (intentional, permanent leave)
     socket.on('party.leave', () => {
-      handleDisconnect(socket, partyService, io);
+      handleLeave(socket, partyService, io);
     });
 
     // Set context (Master only)
@@ -158,20 +161,61 @@ function handleDisconnect(
   partyService: PartyService,
   io: Server
 ): void {
-  const participantId = partyService.removeSocket(socket.id);
-  if (!participantId) return;
+  const participantId = partyService.getParticipantBySocket(socket.id);
+  if (!participantId) {
+    partyService.removeSocket(socket.id);
+    return;
+  }
 
   const party = partyService.getPartyByParticipant(participantId);
-  if (!party) return;
+  if (!party) {
+    partyService.removeSocket(socket.id);
+    return;
+  }
 
   // Leave socket room
   socket.leave(`party:${party.id}`);
 
-  // Mark participant as offline
+  // Mark participant as offline (but do NOT remove - allow reconnection)
   partyService.setParticipantOnline(participantId, false);
 
-  // Leave party
-  partyService.leaveParty(participantId);
+  // Remove socket mapping
+  partyService.removeSocket(socket.id);
+
+  // Notify room of offline status
+  const updatedParty = partyService.getParty(party.id);
+  if (updatedParty) {
+    io.to(`party:${party.id}`).emit('party.participants', {
+      list: updatedParty.participants,
+    });
+  }
+}
+
+function handleLeave(
+  socket: Socket,
+  partyService: PartyService,
+  io: Server
+): void {
+  const participantId = partyService.getParticipantBySocket(socket.id);
+  if (!participantId) {
+    partyService.removeSocket(socket.id);
+    return;
+  }
+
+  const party = partyService.getPartyByParticipant(participantId);
+  if (!party) {
+    partyService.removeSocket(socket.id);
+    return;
+  }
+
+  // Leave socket room
+  socket.leave(`party:${party.id}`);
+
+  // Permanent leave
+  partyService.leaveParty(participantId, true);
+
+  // Remove socket mapping
+  partyService.removeSocket(socket.id);
 
   // Notify room
   const updatedParty = partyService.getParty(party.id);

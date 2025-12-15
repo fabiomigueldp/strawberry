@@ -143,7 +143,7 @@ export interface PartyContext {
   revision: number;
 }
 
-export type PlaybackStatus = 'playing' | 'paused' | 'buffering' | 'idle';
+export type PlaybackStatus = 'playing' | 'paused' | 'buffering' | 'waiting' | 'idle';
 
 export interface PlaybackState {
   status: PlaybackStatus;
@@ -160,6 +160,7 @@ export interface Participant {
   isOnline: boolean;
   joinedAt: string;
   lastSeenAt: string;
+  disconnectedAt?: string; // ISO timestamp when participant went offline (for grace period)
 }
 
 export interface Party {

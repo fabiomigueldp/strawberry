@@ -31,6 +31,7 @@ export default function WatchPage() {
 
   const { 
     party, 
+    participants,
     isMaster, 
     playback, 
     setContext, 
@@ -99,15 +100,16 @@ export default function WatchPage() {
     }
   }, [movie]);
 
-  // Sync with party playback state
+  // Sync with party playback state - ADVANCED HYBRID SYNC
   useEffect(() => {
     if (!party || !playback || !videoRef.current) return;
     if (playback.movieId !== movieKey) return;
+    if (isMaster) return; // Master is the source of truth
 
     const video = videoRef.current;
     const now = Date.now();
 
-    // Calculate expected position
+    // Calculate expected position from server state
     let expectedPos = playback.positionBaseMs;
     if (playback.status === 'playing') {
       expectedPos += (now - playback.serverTimeBaseMs);
@@ -117,16 +119,55 @@ export default function WatchPage() {
     const currentPos = video.currentTime;
     const drift = Math.abs(expectedPos - currentPos);
 
-    // Resync if needed (spectator only)
-    if (!isMaster && drift > 3) {
-      video.currentTime = expectedPos;
-    }
+    // Thresholds (from config)
+    const IGNORE_THRESHOLD = 0.5; // 500ms
+    const SMOOTH_THRESHOLD = 2.5; // 2500ms
+    const HARD_SEEK_THRESHOLD = 3.0; // 3000ms
 
-    // Handle play/pause
-    if (playback.status === 'playing' && video.paused) {
-      video.play();
-    } else if (playback.status === 'paused' && !video.paused) {
-      video.pause();
+    // Handle playback status
+    if (playback.status === 'waiting') {
+      // Master is buffering - pause immediately
+      if (!video.paused) {
+        video.pause();
+        video.playbackRate = 1.0; // Reset rate
+      }
+    } else if (playback.status === 'playing') {
+      if (video.paused) {
+        video.play().catch(err => console.error('Play failed:', err));
+      }
+
+      // HYBRID SYNC LOGIC
+      if (drift < IGNORE_THRESHOLD) {
+        // Noise - do nothing, reset playback rate
+        if (video.playbackRate !== 1.0) {
+          video.playbackRate = 1.0;
+        }
+      } else if (drift < SMOOTH_THRESHOLD) {
+        // SMOOTH CORRECTION - Nudge playback rate
+        const ahead = currentPos > expectedPos;
+        if (ahead) {
+          // We're ahead - slow down to 95%
+          video.playbackRate = 0.95;
+        } else {
+          // We're behind - speed up to 105%
+          video.playbackRate = 1.05;
+        }
+        console.log(`[SYNC] Nudging: drift=${drift.toFixed(2)}s, rate=${video.playbackRate}`);
+      } else if (drift >= HARD_SEEK_THRESHOLD) {
+        // HARD SEEK - Large drift, seek immediately
+        console.log(`[SYNC] Hard seek: drift=${drift.toFixed(2)}s`);
+        video.currentTime = expectedPos;
+        video.playbackRate = 1.0;
+      }
+    } else if (playback.status === 'paused') {
+      if (!video.paused) {
+        video.pause();
+        video.playbackRate = 1.0;
+      }
+      // Sync position when paused
+      if (drift > HARD_SEEK_THRESHOLD) {
+        video.currentTime = expectedPos;
+      }
     }
   }, [party, playback, movieKey, isMaster]);
 
@@ -331,8 +372,29 @@ export default function WatchPage() {
 
       {/* Buffering indicator */}
       {buffering && (
-        <div className="absolute inset-0 flex items-center justify-center">
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
           <div className="w-12 h-12 border-3 border-white/20 border-t-white rounded-full animate-spin" />
+        </div>
+      )}
+
+      {/* Master disconnected indicator (Spectators only) */}
+      {party && !isMaster && playback?.status === 'waiting' && (
+        <div className="absolute top-20 left-1/2 -translate-x-1/2 pointer-events-none z-50">
+          <div className="px-4 py-2 bg-neutral-900/90 backdrop-blur-sm rounded-full border border-neutral-700/50">
+            <p className="text-neutral-400 text-sm font-medium">Waiting for Host...</p>
+          </div>
+        </div>
+      )}
+
+      {/* Master offline indicator (for all when master is offline) */}
+      {party && participants.find(p => p.isMaster && !p.isOnline) && (
+        <div className="absolute top-20 left-1/2 -translate-x-1/2 pointer-events-none z-50">
+          <div className="px-4 py-2 bg-neutral-900/90 backdrop-blur-sm rounded-full border border-neutral-700/50">
+            <div className="flex items-center gap-2">
+              <div className="w-2 h-2 rounded-full bg-neutral-500 animate-pulse" />
+              <p className="text-neutral-400 text-sm font-medium">Host reconnecting...</p>
+            </div>
+          </div>
         </div>
       )}
 
