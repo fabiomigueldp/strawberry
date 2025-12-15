@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { usePartyStore } from '@/stores/party';
 import { useIdentity } from '@/components/providers/IdentityProvider';
@@ -10,8 +10,6 @@ import { AddMediaModal } from '@/components/media/AddMediaModal';
 export function TopBar() {
   const [showAddMedia, setShowAddMedia] = useState(false);
   const [showNickEditor, setShowNickEditor] = useState(false);
-  const [isVisible, setIsVisible] = useState(true);
-  const [mouseNearTop, setMouseNearTop] = useState(false);
   
   const pathname = usePathname();
   const isWatchPage = pathname?.startsWith('/watch');
@@ -19,52 +17,16 @@ export function TopBar() {
   const { nick, setNick } = useIdentity();
   const { party, createParty } = usePartyStore();
 
-  // Auto-hide on watch page
-  useEffect(() => {
-    if (!isWatchPage) {
-      setIsVisible(true);
-      return;
-    }
-
-    const handleMouseMove = (e: MouseEvent) => {
-      // Show header when mouse is in top 60px zone
-      const nearTop = e.clientY < 60;
-      setMouseNearTop(nearTop);
-      setIsVisible(nearTop);
-    };
-
-    window.addEventListener('mousemove', handleMouseMove);
-    
-    // Initially hide on watch page
-    setIsVisible(false);
-
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-    };
-  }, [isWatchPage]);
+  if (isWatchPage) return null;
 
   const handleCreateParty = async () => {
     await createParty();
   };
 
-  // Don't render on watch page when not visible (completely hide from DOM for immersion)
-  if (isWatchPage && !isVisible && !mouseNearTop) {
-    return (
-      <div 
-        className="fixed top-0 left-0 right-0 h-16 z-50"
-        style={{ pointerEvents: 'auto' }}
-      />
-    );
-  }
-
   return (
     <>
       <header 
-        className={`fixed top-0 left-0 right-0 h-16 z-50 transition-all duration-300 ${
-          isWatchPage 
-            ? `bg-neutral-900/60 backdrop-blur-xl border-b border-white/5 ${isVisible ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0'}`
-            : 'bg-neutral-950/95 backdrop-blur-md border-b border-neutral-900'
-        }`}
+        className="fixed top-0 left-0 right-0 h-16 z-50 bg-neutral-950/95 backdrop-blur-md border-b border-neutral-900"
       >
         <div className="container mx-auto px-6 h-full flex items-center justify-between">
           {/* Logo */}

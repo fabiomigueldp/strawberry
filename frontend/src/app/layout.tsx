@@ -1,8 +1,6 @@
 import type { Metadata } from 'next';
 import './globals.css';
-import { TopBar } from '@/components/layout/TopBar';
-import { PartyDock } from '@/components/party/PartyDock';
-import { Footer } from '@/components/layout/Footer';
+import { AppShell } from '@/components/layout/AppShell';
 import { SocketProvider } from '@/components/providers/SocketProvider';
 import { IdentityProvider } from '@/components/providers/IdentityProvider';
 
@@ -21,14 +19,7 @@ export default function RootLayout({
       <body className="min-h-screen bg-black text-white antialiased">
         <IdentityProvider>
           <SocketProvider>
-            <div className="flex flex-col min-h-screen">
-              <TopBar />
-              <main className="flex-1">
-                {children}
-              </main>
-              <PartyDock />
-              <Footer />
-            </div>
+            <AppShell>{children}</AppShell>
           </SocketProvider>
         </IdentityProvider>
       </body>

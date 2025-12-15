@@ -73,11 +73,24 @@ export const useJobsStore = create<JobsState>((set, get) => ({
           const response = JSON.parse(xhr.responseText);
           const job: Job = {
             id: response.jobId,
-            filename: file.name,
+            inputType: 'upload',
+            inputValue: file.name,
+            originalFilename: file.name,
             state: 'RECEIVED' as JobState,
             progress: 0,
+            currentStep: null,
+            movieKey: null,
+            titleGuess: null,
+            yearGuess: null,
+            videoCandidates: null,
+            selectedVideoIndex: null,
+            attempts: 0,
+            lastError: null,
+            errors: [],
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
+            downloadedAt: null,
+            completedAt: null,
           };
           get().addJob(job);
           resolve(response.jobId);
@@ -107,7 +120,8 @@ export const useJobsStore = create<JobsState>((set, get) => ({
     get().updateJob(jobId, {
       state: 'RECEIVED' as JobState,
       progress: 0,
-      error: undefined,
+      lastError: null,
+      currentStep: null,
     });
   },
 
@@ -133,7 +147,7 @@ export const useJobsStore = create<JobsState>((set, get) => ({
   handleJobStateChanged: (data) => {
     get().updateJob(data.jobId, {
       state: data.state,
-      message: data.message,
+      currentStep: data.message ?? null,
       updatedAt: new Date().toISOString(),
     });
   },
@@ -141,7 +155,7 @@ export const useJobsStore = create<JobsState>((set, get) => ({
   handleJobFailed: (data) => {
     get().updateJob(data.jobId, {
       state: 'FAILED' as JobState,
-      error: data.error,
+      lastError: data.error,
       updatedAt: new Date().toISOString(),
     });
   },
