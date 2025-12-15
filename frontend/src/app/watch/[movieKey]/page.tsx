@@ -8,6 +8,11 @@ import { usePartyStore } from '@/stores/party';
 import { VideoControls } from '@/components/player/VideoControls';
 import { SubtitleSelector } from '@/components/player/SubtitleSelector';
 
+// Drift threshold in seconds - only seek if drift exceeds this
+const SYNC_DRIFT_THRESHOLD = 2.5;
+// Minimum interval between sync corrections (ms)
+const SYNC_DEBOUNCE_MS = 1000;
+
 export default function WatchPage() {
   const params = useParams();
   const router = useRouter();
@@ -17,6 +22,10 @@ export default function WatchPage() {
   const hlsRef = useRef<Hls | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const hideControlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  
+  // Track user intent vs programmatic changes
+  const isUserActionRef = useRef(false);
+  const lastSyncTimeRef = useRef(0);
 
   const [movie, setMovie] = useState<MovieManifest | null>(null);
   const [loading, setLoading] = useState(true);
@@ -33,7 +42,8 @@ export default function WatchPage() {
   const { 
     party, 
     isMaster, 
-    playback, 
+    playback,
+    pendingCommand,
     setContext, 
     sendCommand, 
     sendMasterReport 
@@ -110,15 +120,22 @@ export default function WatchPage() {
     }
   }, [movie]);
 
-  // Sync with party playback state
+  // Sync with party playback state (SPECTATORS ONLY)
+  // Master controls video directly; spectators follow server state
   useEffect(() => {
     if (!party || !playback || !videoRef.current) return;
     if (playback.movieId !== movieKey) return;
+    
+    // Master ignores server echoes - they control the video directly
+    if (isMaster) return;
 
     const video = videoRef.current;
     const now = Date.now();
+    
+    // Debounce sync corrections
+    if (now - lastSyncTimeRef.current < SYNC_DEBOUNCE_MS) return;
 
-    // Calculate expected position
+    // Calculate expected position based on server state
     let expectedPos = playback.positionBaseMs;
     if (playback.status === 'playing') {
       expectedPos += (now - playback.serverTimeBaseMs);
@@ -128,14 +145,17 @@ export default function WatchPage() {
     const currentPos = video.currentTime;
     const drift = Math.abs(expectedPos - currentPos);
 
-    // Resync if needed (spectator only)
-    if (!isMaster && drift > 3) {
+    // Only seek if drift exceeds threshold
+    if (drift > SYNC_DRIFT_THRESHOLD) {
+      lastSyncTimeRef.current = now;
       video.currentTime = expectedPos;
     }
 
-    // Handle play/pause
+    // Handle play/pause state for spectators
     if (playback.status === 'playing' && video.paused) {
-      video.play();
+      video.play().catch(() => {
+        // Autoplay may be blocked, user will need to interact
+      });
     } else if (playback.status === 'paused' && !video.paused) {
       video.pause();
     }
@@ -178,26 +198,35 @@ export default function WatchPage() {
     }
   }, []);
 
+  // Native video events - only send commands if this was a user action
   const handlePlay = useCallback(() => {
     setPlaying(true);
-    if (party && isMaster) {
+    
+    // Only send command if master AND this was triggered by user intent
+    if (party && isMaster && isUserActionRef.current) {
       sendCommand('play');
     }
+    isUserActionRef.current = false;
   }, [party, isMaster, sendCommand]);
 
   const handlePause = useCallback(() => {
     setPlaying(false);
-    if (party && isMaster) {
+    
+    // Only send command if master AND this was triggered by user intent
+    if (party && isMaster && isUserActionRef.current) {
       sendCommand('pause');
     }
+    isUserActionRef.current = false;
   }, [party, isMaster, sendCommand]);
 
   const handleSeek = useCallback((time: number) => {
     if (videoRef.current) {
+      isUserActionRef.current = true;
       videoRef.current.currentTime = time;
       if (party && isMaster) {
         sendCommand('seek', time * 1000);
       }
+      isUserActionRef.current = false;
     }
   }, [party, isMaster, sendCommand]);
 
@@ -209,10 +238,14 @@ export default function WatchPage() {
     setBuffering(false);
   }, []);
 
+  // User-initiated play/pause toggle
   const togglePlay = useCallback(() => {
     if (videoRef.current) {
+      isUserActionRef.current = true;
       if (videoRef.current.paused) {
-        videoRef.current.play();
+        videoRef.current.play().catch(() => {
+          isUserActionRef.current = false;
+        });
       } else {
         videoRef.current.pause();
       }

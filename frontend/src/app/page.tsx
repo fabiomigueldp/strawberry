@@ -5,6 +5,7 @@ import { MovieGrid } from '@/components/catalog/MovieGrid';
 import { FilterBar } from '@/components/catalog/FilterBar';
 import { AddMediaModal } from '@/components/media/AddMediaModal';
 import { useLibraryStore } from '@/stores/library';
+import { usePartyStore } from '@/stores/party';
 
 export default function CatalogPage() {
   const [showAddMedia, setShowAddMedia] = useState(false);
@@ -12,10 +13,18 @@ export default function CatalogPage() {
   const [searchQuery, setSearchQuery] = useState('');
   
   const { movies, loading, error, fetchMovies, searchMovies, filterByStatus } = useLibraryStore();
+  const { party, isMaster, setContext } = usePartyStore();
 
   useEffect(() => {
     fetchMovies();
   }, [fetchMovies]);
+
+  // Sync navigation with party if master
+  useEffect(() => {
+    if (party && isMaster) {
+      setContext('catalog');
+    }
+  }, [party, isMaster, setContext]);
 
   useEffect(() => {
     if (searchQuery) {
