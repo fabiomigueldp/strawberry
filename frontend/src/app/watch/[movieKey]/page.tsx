@@ -7,7 +7,6 @@ import { MovieManifest } from '@torbware/shared';
 import { usePartyStore } from '@/stores/party';
 import { VideoControls } from '@/components/player/VideoControls';
 import { SubtitleSelector } from '@/components/player/SubtitleSelector';
-import { PartyControls } from '@/components/player/PartyControls';
 
 export default function WatchPage() {
   const params = useParams();
@@ -414,11 +413,6 @@ export default function WatchPage() {
               onToggleFullscreen={toggleFullscreen}
               isFullscreen={isFullscreen}
             />
-
-            {/* Party controls (Master only) */}
-            {party && isMaster && (
-              <PartyControls />
-            )}
 
             {/* Subtitle selector */}
             {movie.subtitles.length > 0 && (

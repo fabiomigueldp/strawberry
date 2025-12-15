@@ -68,7 +68,7 @@ function Avatar({
             'h-9 w-9 rounded-full border',
             'grid place-items-center',
             'bg-neutral-900/70',
-            isMaster ? 'border-amber-300/30' : 'border-white/10'
+            isMaster ? 'border-white/30' : 'border-white/10'
           )}
         >
           <span className="text-xs font-semibold tracking-tight text-white/90">
@@ -78,12 +78,12 @@ function Avatar({
         <span className="absolute -right-0.5 -bottom-0.5">
           <span className="relative flex h-2.5 w-2.5">
             {isOnline && (
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400/60" />
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white/25" />
             )}
             <span
               className={clsx(
                 'relative inline-flex h-2.5 w-2.5 rounded-full border border-black/40',
-                isOnline ? 'bg-emerald-400' : 'bg-white/20'
+                isOnline ? 'bg-white/80' : 'bg-white/20'
               )}
             />
           </span>
@@ -95,7 +95,7 @@ function Avatar({
             {name}
           </span>
           {isMaster && (
-            <span className="text-[10px] uppercase tracking-wider text-amber-200/70">
+            <span className="text-[10px] uppercase tracking-wider text-white/60">
               Master
             </span>
           )}
@@ -240,8 +240,8 @@ export function UniversalDock() {
     'transition-all duration-500 ease-[cubic-bezier(0.32,0.72,0,1)]',
     isPartyActive
       ? isMaster
-        ? 'border-amber-300/20 shadow-[0_0_0_1px_rgba(252,211,77,0.16),0_22px_60px_-28px_rgba(252,211,77,0.25)]'
-        : 'border-emerald-300/15 shadow-[0_0_0_1px_rgba(52,211,153,0.14),0_22px_60px_-28px_rgba(52,211,153,0.18)]'
+        ? 'border-white/35 shadow-[0_0_15px_-3px_rgba(255,255,255,0.10),0_22px_60px_-28px_rgba(0,0,0,0.85)]'
+        : 'border-white/20 shadow-[0_0_15px_-3px_rgba(255,255,255,0.08),0_22px_60px_-28px_rgba(0,0,0,0.85)]'
       : 'border-white/10 shadow-[0_22px_60px_-28px_rgba(0,0,0,0.85)]'
   );
 
@@ -284,7 +284,7 @@ export function UniversalDock() {
                   <span
                     className={clsx(
                       'inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-xs',
-                      isMaster ? 'bg-amber-300/10 text-amber-100/80' : 'bg-emerald-300/10 text-emerald-100/80'
+                      isMaster ? 'bg-white/12 text-white/80' : 'bg-white/8 text-white/70'
                     )}
                   >
                     <span className="h-1.5 w-1.5 rounded-full bg-current opacity-80" />
@@ -493,7 +493,8 @@ export function UniversalDock() {
                 onClick={handleCreateParty}
               >
                 <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={1.6} viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 7.5V6a3 3 0 10-6 0v1.5M6.75 7.5h10.5m-10.5 0A2.25 2.25 0 004.5 9.75v8.25A2.25 2.25 0 006.75 20.25h10.5A2.25 2.25 0 0019.5 18V9.75A2.25 2.25 0 0017.25 7.5m-10.5 0v0" />
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M9.813 4.5l.555 1.862a2.25 2.25 0 001.56 1.56l1.862.555-1.862.555a2.25 2.25 0 00-1.56 1.56L9.813 12l-.555-1.862a2.25 2.25 0 00-1.56-1.56L5.836 8.023l1.862-.555a2.25 2.25 0 001.56-1.56L9.813 4.5z" />
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M17.25 9.75l.355 1.192a1.5 1.5 0 001.038 1.038l1.192.355-1.192.355a1.5 1.5 0 00-1.038 1.038l-.355 1.192-.355-1.192a1.5 1.5 0 00-1.038-1.038l-1.192-.355 1.192-.355a1.5 1.5 0 001.038-1.038l.355-1.192z" />
                 </svg>
               </IconButton>
               <IconButton
@@ -511,14 +512,14 @@ export function UniversalDock() {
               <span
                 className={clsx(
                   'relative inline-flex h-2 w-2 rounded-full',
-                  isMaster ? 'bg-amber-300/80' : 'bg-emerald-300/80'
+                  isMaster ? 'bg-white/90' : 'bg-white/60'
                 )}
               />
               <span className="text-xs font-medium tracking-tight text-white/70">
                 Connected
               </span>
               {isMaster && (
-                <span className="text-[10px] uppercase tracking-wider text-amber-200/70">
+                <span className="text-[10px] uppercase tracking-wider text-white/60">
                   Master
                 </span>
               )}
@@ -565,8 +566,10 @@ export function UniversalDock() {
               }}
             >
               <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={1.6} viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6l4 2" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M18 20.25c0-2.9-2.686-5.25-6-5.25s-6 2.35-6 5.25" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 12.75a3.75 3.75 0 100-7.5 3.75 3.75 0 000 7.5z" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M20.25 20.25c0-2.12-1.43-3.96-3.5-4.76" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5a3 3 0 10-1.145-5.77" />
               </svg>
             </IconButton>
           ) : isPartyActive ? (
